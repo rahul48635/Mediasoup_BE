@@ -8,6 +8,7 @@ export interface WSMessage {
 export interface JoinMessage {
   type: "join";
   participantId: string;
+  roomId: string;
 }
 
 export interface GetRtpCapabilitiesMessage {

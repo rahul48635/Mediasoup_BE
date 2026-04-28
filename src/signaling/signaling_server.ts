@@ -5,11 +5,23 @@ import type { ClientMessage, ServerMessage } from "../types/message.js";
 
 interface ExtendedWebSocket extends WebSocket {
   participantId?: string;
+  roomId?: string;
+}
+
+interface Participant {
+  id: string;
+  ws: WebSocket;
+}
+
+interface Room {
+  id: string;
+  participants: Map<string, Participant>;
 }
 
 export class SignalingServer {
   private wss: WebSocketServer;
-  private clients = new Map<string, ExtendedWebSocket>();
+  private rooms = new Map<string, Room>();
+  private clients = new Map<string, WebSocket>();
 
   constructor(
     server: Server,
@@ -29,7 +41,7 @@ export class SignalingServer {
 
           switch (data.type) {
             case "join":
-              await this.handleJoin(ws, data.participantId);
+              await this.handleJoin(ws, data.roomId, data.participantId);
               break;
 
             case "getRtpCapabilities":
@@ -109,10 +121,28 @@ export class SignalingServer {
 
   private async handleJoin(
     ws: ExtendedWebSocket,
+    roomId: string,
     participantId: string,
   ): Promise<void> {
     ws.participantId = participantId;
+    ws.roomId = roomId;
+
+    let room = this.rooms.get(roomId);
+    if (!room) {
+      room = {
+        id: roomId,
+        participants: new Map(),
+      };
+      this.rooms.set(roomId, room);
+    }
+
+    room.participants.set(participantId, {
+      id: participantId,
+      ws,
+    });
+
     this.clients.set(participantId, ws);
+
     this.mediasoup.addParticipant(participantId);
 
     const existingProducers =
@@ -124,7 +154,8 @@ export class SignalingServer {
       existingProducers,
     });
 
-    this.broadcast(
+    this.broadcastToRoom(
+      roomId,
       {
         type: "participantJoined",
         participantId,
@@ -132,11 +163,11 @@ export class SignalingServer {
       participantId,
     );
 
-    console.log(`Participant ${participantId} joined`);
+    console.log(`Participant ${participantId} joined room ${roomId}`);
   }
 
   private async handleCreateProducerTransport(
-    ws: ExtendedWebSocket,
+    ws: WebSocket,
     participantId: string,
   ): Promise<void> {
     const { params } =
@@ -149,7 +180,7 @@ export class SignalingServer {
   }
 
   private async handleConnectProducerTransport(
-    ws: ExtendedWebSocket,
+    ws: WebSocket,
     participantId: string,
     transportId: string,
     dtlsParameters: any,
@@ -166,7 +197,7 @@ export class SignalingServer {
   }
 
   private async handleProduce(
-    ws: ExtendedWebSocket,
+    ws: WebSocket,
     participantId: string,
     transportId: string,
     kind: "audio" | "video",
@@ -184,7 +215,9 @@ export class SignalingServer {
       id: producerId,
     });
 
-    this.broadcast(
+    const roomId = (ws as ExtendedWebSocket).roomId!;
+    this.broadcastToRoom(
+      roomId,
       {
         type: "newProducer",
         participantId,
@@ -196,7 +229,7 @@ export class SignalingServer {
   }
 
   private async handleCreateConsumerTransport(
-    ws: ExtendedWebSocket,
+    ws: WebSocket,
     participantId: string,
   ): Promise<void> {
     const { params } =
@@ -209,7 +242,7 @@ export class SignalingServer {
   }
 
   private async handleConnectConsumerTransport(
-    ws: ExtendedWebSocket,
+    ws: WebSocket,
     participantId: string,
     transportId: string,
     dtlsParameters: any,
@@ -226,7 +259,7 @@ export class SignalingServer {
   }
 
   private async handleConsume(
-    ws: ExtendedWebSocket,
+    ws: WebSocket,
     participantId: string,
     transportId: string,
     producerParticipantId: string,
@@ -246,16 +279,14 @@ export class SignalingServer {
       data: consumerData,
     });
 
-    // FIX: Resume consumer after sending data to client
     await this.mediasoup.resumeConsumer(participantId, consumerData.id);
   }
 
   private async handleGetProducers(
-    ws: ExtendedWebSocket,
+    ws: WebSocket,
     participantId: string,
   ): Promise<void> {
     const producers = this.mediasoup.getAvailableProducers(participantId);
-
     this.send(ws, {
       type: "producers",
       data: producers,
@@ -265,13 +296,27 @@ export class SignalingServer {
   private handleDisconnect(participantId: string): void {
     console.log(`Participant ${participantId} disconnected`);
 
+    const ws = this.clients.get(participantId) as ExtendedWebSocket;
+    const roomId = ws?.roomId;
+
     this.clients.delete(participantId);
     this.mediasoup.removeParticipant(participantId);
 
-    this.broadcast({
-      type: "participantLeft",
-      participantId,
-    });
+    if (roomId) {
+      const room = this.rooms.get(roomId);
+      if (room) {
+        room.participants.delete(participantId);
+
+        this.broadcastToRoom(roomId, {
+          type: "participantLeft",
+          participantId,
+        });
+
+        if (room.participants.size === 0) {
+          this.rooms.delete(roomId);
+        }
+      }
+    }
   }
 
   private send(ws: WebSocket, payload: ServerMessage): void {
@@ -280,13 +325,17 @@ export class SignalingServer {
     }
   }
 
-  private broadcast(
+  private broadcastToRoom(
+    roomId: string,
     payload: ServerMessage,
     excludeParticipantId?: string,
   ): void {
-    for (const [participantId, client] of this.clients) {
-      if (participantId !== excludeParticipantId) {
-        this.send(client, payload);
+    const room = this.rooms.get(roomId);
+    if (!room) return;
+
+    for (const [id, participant] of room.participants) {
+      if (id !== excludeParticipantId) {
+        this.send(participant.ws, payload);
       }
     }
   }

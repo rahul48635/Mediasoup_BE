@@ -6,9 +6,9 @@ import type {
   Producer,
   Consumer,
   RtpCapabilities,
-  MediaKind,
-  DtlsParameters,
   RtpParameters,
+  DtlsParameters,
+  MediaKind,
 } from "mediasoup/types";
 
 interface Participant {
@@ -45,10 +45,6 @@ export class MediasoupService {
     console.log("Mediasoup initialized");
   }
 
-  getRtpCapabilities(): RtpCapabilities {
-    return this.#router.rtpCapabilities;
-  }
-
   addParticipant(participantId: string): void {
     if (!this.#participants.has(participantId)) {
       this.#participants.set(participantId, {
@@ -83,23 +79,6 @@ export class MediasoupService {
     }
 
     this.#participants.delete(participantId);
-  }
-
-  // FIX: Use 0.0.0.0 with announcedIp so remote clients (phone) can connect
-  // Replace 192.168.2.131 with your PC's actual LAN IP
-  private getTransportOptions() {
-    return {
-      listenIps: [
-        {
-          ip: "0.0.0.0",
-          announcedIp: "54.226.35.66", // <-- your PC's LAN IP
-        },
-      ],
-      enableUdp: true,
-      enableTcp: true,
-      preferUdp: true,
-      initialAvailableOutgoingBitrate: 1_000_000,
-    };
   }
 
   async createProducerTransport(participantId: string): Promise<{
@@ -300,5 +279,26 @@ export class MediasoupService {
 
   getParticipantIds(): string[] {
     return Array.from(this.#participants.keys());
+  }
+
+  getRtpCapabilities(): RtpCapabilities {
+    return this.#router.rtpCapabilities;
+  }
+
+  // FIX: Use 0.0.0.0 with announcedIp so remote clients (phone) can connect
+  // Replace 192.168.2.131 with your PC's actual LAN IP
+  private getTransportOptions() {
+    return {
+      listenIps: [
+        {
+          ip: "0.0.0.0",
+          announcedIp: "127.0.0.1",
+        },
+      ],
+      enableUdp: true,
+      enableTcp: true,
+      preferUdp: true,
+      initialAvailableOutgoingBitrate: 1_000_000,
+    };
   }
 }
